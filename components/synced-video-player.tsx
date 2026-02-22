@@ -6,7 +6,7 @@ import {
   Volume2, VolumeX, Maximize, MoreHorizontal, Minimize, 
   Tv, Clock, ArrowRight, Eye, EyeOff, Repeat, Volume1, 
   Volume, AlertCircle, RefreshCw, Play, Loader2, Radio,
-  WifiOff
+  WifiOff, RotateCw
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -80,7 +80,7 @@ const LiveBadge = ({ variant = 'default', isMobile = false }: { variant?: 'defau
           <span className="animate-ping absolute bg-red-500 rounded-full"></span>
           <span className="relative bg-red-500 rounded-full h-2 w-2"></span>
         </span>
-        <span className={`text-white font-bold uppercase tracking-wider ${isMobile ? 'text-[8px]' : 'text-[10px] sm:text-xs'}`}>LIVE</span>
+        <span className={`text-white font-bold uppercase tracking-wider ${isMobile ? 'text-[8px]' : 'text-[10px] sm:text-xs'}`}>NOW</span>
       </div>
     )
   }
@@ -157,6 +157,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showVolumeTooltip, setShowVolumeTooltip] = useState(false)
   const [forceRotate, setForceRotate] = useState(false)
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait')
   const [showTicker, setShowTicker] = useState(true)
   const [controlsVisible, setControlsVisible] = useState(true)
   
@@ -177,6 +178,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
   
   // Refs - CRITICAL for stable playback
   const playerRef = useRef<HTMLDivElement>(null)
+  const iframeContainerRef = useRef<HTMLDivElement>(null)
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const openMenuAfterExitRef = useRef(false)
   const isMobile = useMediaQuery('(max-width: 768px)')
@@ -197,6 +199,13 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
     play,
     destroy
   } = useYouTubePlayer()
+
+  // Combine refs
+  const combinedRef = useCallback((node: HTMLDivElement) => {
+    // Set both refs
+    youtubeContainerRef.current = node
+    iframeContainerRef.current = node
+  }, [youtubeContainerRef])
 
   /**
    * PURE CALCULATION - NO API CALLS
@@ -311,12 +320,10 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
 
   /**
    * TIME UPDATE INTERVAL - Runs every 100ms
-   * This is the heart of the sync system
    */
   useEffect(() => {
     if (!playerReady) return
     
-    // Update display every 100ms
     timeUpdateIntervalRef.current = setInterval(() => {
       updateFromMasterEpoch()
     }, 100)
@@ -330,7 +337,6 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
 
   /**
    * TRANSITION CHECK - Runs every second
-   * Checks if we need to switch videos
    */
   useEffect(() => {
     if (!playerReady) return
@@ -358,7 +364,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
   }, [initializePlayerOnce, destroy])
 
   /**
-   * Volume handlers - DIRECT IFRAME CONTROL
+   * Volume handlers
    */
   const handleVolumeChange = useCallback((value: number[]) => {
     const newVolume = value[0]
@@ -379,22 +385,111 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
     if (!newMuted) setYouTubeVolume(volume)
   }, [isMuted, setYouTubeMuted, setYouTubeVolume, volume])
 
-  // Fullscreen handler
+  /**
+   * Handle orientation change for mobile fullscreen
+   */
+  const handleOrientationChange = useCallback(() => {
+    if (!isMobile) return
+    
+    const isLandscape = window.innerWidth > window.innerHeight
+    setOrientation(isLandscape ? 'landscape' : 'portrait')
+    
+    // Apply rotation styles if needed
+    if (iframeContainerRef.current && isFullscreen) {
+      if (isLandscape) {
+        // Landscape mode - video fills screen normally
+        iframeContainerRef.current.style.transform = 'none'
+        iframeContainerRef.current.style.width = '100%'
+        iframeContainerRef.current.style.height = '100%'
+        setForceRotate(false)
+      } else {
+        // Portrait mode in fullscreen - need to rotate
+        iframeContainerRef.current.style.position = 'absolute'
+        iframeContainerRef.current.style.left = '50%'
+        iframeContainerRef.current.style.top = '50%'
+        iframeContainerRef.current.style.transform = 'translate(-50%, -50%) rotate(90deg)'
+        iframeContainerRef.current.style.transformOrigin = 'center center'
+        iframeContainerRef.current.style.width = `${window.innerHeight}px`
+        iframeContainerRef.current.style.height = `${window.innerWidth}px`
+        setForceRotate(true)
+      }
+    }
+  }, [isMobile, isFullscreen])
+
+  /**
+   * Fullscreen handler with orientation lock
+   */
   const handleFullscreen = async () => {
     if (!playerRef.current) return
+    
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen()
+        // Reset rotation on exit
+        if (iframeContainerRef.current) {
+          iframeContainerRef.current.style.transform = 'none'
+          iframeContainerRef.current.style.width = ''
+          iframeContainerRef.current.style.height = ''
+          iframeContainerRef.current.style.position = ''
+          iframeContainerRef.current.style.left = ''
+          iframeContainerRef.current.style.top = ''
+        }
         setForceRotate(false)
+        
+        // Unlock orientation
+        try {
+          if (screen.orientation && 'unlock' in screen.orientation) {
+            (screen.orientation as any).unlock()
+          }
+        } catch (e) {}
       } else {
         await playerRef.current.requestFullscreen()
+        
+        // Try to lock to landscape on mobile
+        if (isMobile) {
+          try {
+            if (screen.orientation && 'lock' in screen.orientation) {
+              await (screen.orientation as any).lock('landscape')
+              setForceRotate(false)
+            }
+          } catch (err) {
+            // If lock fails, we'll handle with CSS rotation
+            handleOrientationChange()
+          }
+        }
+        
         setControlsVisible(true)
         setShowControls(true)
       }
     } catch (err) {
-      setForceRotate(true)
+      console.error('Fullscreen error:', err)
+      handleOrientationChange()
     }
   }
+
+  /**
+   * Manual rotate button handler
+   */
+  const handleRotateClick = useCallback(() => {
+    if (!iframeContainerRef.current || !isFullscreen) return
+    
+    // Toggle between rotated and normal
+    if (forceRotate) {
+      iframeContainerRef.current.style.transform = 'none'
+      iframeContainerRef.current.style.width = '100%'
+      iframeContainerRef.current.style.height = '100%'
+      setForceRotate(false)
+    } else {
+      iframeContainerRef.current.style.position = 'absolute'
+      iframeContainerRef.current.style.left = '50%'
+      iframeContainerRef.current.style.top = '50%'
+      iframeContainerRef.current.style.transform = 'translate(-50%, -50%) rotate(90deg)'
+      iframeContainerRef.current.style.transformOrigin = 'center center'
+      iframeContainerRef.current.style.width = `${window.innerHeight}px`
+      iframeContainerRef.current.style.height = `${window.innerWidth}px`
+      setForceRotate(true)
+    }
+  }, [isFullscreen, forceRotate])
 
   const handleMenuOpen = useCallback(() => {
     if (document.fullscreenElement) {
@@ -410,14 +505,50 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
     const handleFullscreenChange = () => {
       const isFs = !!document.fullscreenElement
       setIsFullscreen(isFs)
-      if (!isFs && openMenuAfterExitRef.current) {
-        openMenuAfterExitRef.current = false
-        onMenuOpen()
+      
+      if (!isFs) {
+        // Reset rotation on exit
+        if (iframeContainerRef.current) {
+          iframeContainerRef.current.style.transform = 'none'
+          iframeContainerRef.current.style.width = ''
+          iframeContainerRef.current.style.height = ''
+          iframeContainerRef.current.style.position = ''
+          iframeContainerRef.current.style.left = ''
+          iframeContainerRef.current.style.top = ''
+        }
+        setForceRotate(false)
+        
+        // Unlock orientation
+        try {
+          if (screen.orientation && 'unlock' in screen.orientation) {
+            (screen.orientation as any).unlock()
+          }
+        } catch (e) {}
+        
+        if (openMenuAfterExitRef.current) {
+          openMenuAfterExitRef.current = false
+          onMenuOpen()
+        }
+      } else {
+        // When entering fullscreen, check orientation
+        handleOrientationChange()
       }
     }
+
     document.addEventListener('fullscreenchange', handleFullscreenChange)
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
-  }, [onMenuOpen])
+  }, [onMenuOpen, handleOrientationChange])
+
+  // Orientation change listener
+  useEffect(() => {
+    window.addEventListener('resize', handleOrientationChange)
+    window.addEventListener('orientationchange', handleOrientationChange)
+    
+    return () => {
+      window.removeEventListener('resize', handleOrientationChange)
+      window.removeEventListener('orientationchange', handleOrientationChange)
+    }
+  }, [handleOrientationChange])
 
   // Activity handlers
   const handleActivity = useCallback(() => {
@@ -461,8 +592,8 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
           ref={playerRef}
           className={`relative w-full ${isFullscreen ? 'h-screen max-w-none' : 'aspect-video rounded-t-lg'} bg-black overflow-hidden shadow-2xl`}
         >
-          {/* YouTube iframe */}
-          <div ref={youtubeContainerRef} className="absolute inset-0 w-full h-full" />
+          {/* YouTube iframe - with combined ref */}
+          <div ref={combinedRef} className="absolute inset-0 w-full h-full transition-transform duration-300" />
           <div className="absolute inset-0 w-full h-full pointer-events-auto" />
           
           {/* First Time Screen */}
@@ -488,14 +619,14 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
           )}
 
           {/* Time Remaining */}
-          {/* {timeRemaining && playerReady && !showFirstTimeScreen && (
+          {timeRemaining && playerReady && !showFirstTimeScreen && (
             <div className={`absolute ${isMobile ? 'top-2 left-2' : 'top-4 left-4'} z-40`}>
               <div className="flex items-center gap-1 bg-zinc-900/80 text-white px-2 py-1 rounded-full text-xs border border-white/10 backdrop-blur-sm">
                 <Clock className={`${isMobile ? 'h-2 w-2' : 'h-3 w-3'} text-primary`} />
                 <span className={isMobile ? 'text-[10px]' : 'text-xs'}>Next in {timeRemaining}</span>
               </div>
             </div>
-          )} */}
+          )}
 
           {/* Ticker */}
           {showTicker && currentProgram && playerReady && !showFirstTimeScreen && (
@@ -562,7 +693,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
             </div>
           )}
 
-          {/* Fullscreen Controls */}
+          {/* Fullscreen Controls with Rotate Button for Mobile */}
           {isFullscreen && playerReady && !showFirstTimeScreen && (
             <AnimatePresence>
               {controlsVisible && showControls && (
@@ -571,7 +702,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 50 }}
                   transition={{ duration: 0.2 }}
-                  className={`absolute ${showTicker ? 'bottom-16' : 'bottom-0'} left-0 right-0 z-50`}
+                  className="absolute bottom-0 left-0 right-0 z-50"
                 >
                   <div className="bg-gradient-to-t from-zinc-900 via-zinc-900/95 to-transparent pt-4 sm:pt-8">
                     <div className="bg-zinc-900/90 backdrop-blur-md border-t border-zinc-700/50 px-2 sm:px-4 py-2 sm:py-3">
@@ -595,8 +726,21 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
                           </div>
                         </div>
 
-                        {/* Actions */}
+                        {/* Actions - Include Rotate button for mobile */}
                         <div className="flex items-center gap-1 sm:gap-2">
+                          {/* Rotate button for mobile in fullscreen */}
+                          {isMobile && isFullscreen && (
+                            <Button 
+                              variant="ghost" 
+                              size="icon" 
+                              onClick={handleRotateClick}
+                              className="text-white hover:bg-white/10 h-6 w-6 sm:h-8 sm:w-8"
+                              title={forceRotate ? "Reset rotation" : "Rotate video"}
+                            >
+                              <RotateCw className="h-3 w-3 sm:h-4 sm:w-4" />
+                            </Button>
+                          )}
+                          
                           <Button variant="ghost" size="icon" onClick={() => setShowTicker(!showTicker)} 
                             className={`text-white hover:bg-white/10 ${isMobile ? 'h-6 w-6' : 'h-8 w-8 sm:h-10 sm:w-10'}`}>
                             {showTicker ? <EyeOff className={isMobile ? 'h-3 w-3' : 'h-4 w-4'} /> : <Eye className={isMobile ? 'h-3 w-3' : 'h-4 w-4'} />}
@@ -626,7 +770,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
         {/* Windowed mode content */}
         {!isFullscreen && currentProgram && playerReady && !showFirstTimeScreen && (
           <>
-            {/* <div className="bg-zinc-900/90 border-b border-zinc-700/50 rounded-b-lg px-3 sm:px-4 py-2 sm:py-3">
+            <div className="bg-zinc-900/90 border-b border-zinc-700/50 rounded-b-lg px-3 sm:px-4 py-2 sm:py-3">
               <h3 className={`text-white font-semibold line-clamp-2 ${isMobile ? 'text-sm' : 'text-base sm:text-lg'}`}>
                 {currentProgram.title}
               </h3>
@@ -635,19 +779,7 @@ export function SyncedVideoPlayer({ onMenuOpen, onChannelSwitcherOpen }: SyncedV
                   {currentProgram.description}
                 </p>
               )}
-              <div className={`flex items-center gap-2 sm:gap-4 mt-2 ${isMobile ? 'text-xs' : 'text-sm'}`}>
-                <div className="flex items-center gap-1 sm:gap-2">
-                  <Clock className={`${isMobile ? 'h-3 w-3' : 'h-4 w-4'} text-primary`} />
-                  <span className="text-white font-semibold">{displayTime} / {formatTime(currentProgram.duration)}</span>
-                </div>
-                {timeRemaining && (
-                  <div className="flex items-center gap-1 sm:gap-2">
-                    <ArrowRight className={`${isMobile ? 'h-3 w-3' : 'h-4 w-4'} text-primary`} />
-                    <span className="text-white/80">Next in {timeRemaining}</span>
-                  </div>
-                )}
-              </div>
-            </div> */}
+            </div>
 
             {/* Windowed controls */}
             <div className="bg-zinc-900/90 backdrop-blur-md border border-zinc-700/50 rounded-b-lg px-2 sm:px-4 py-1 sm:py-2">
